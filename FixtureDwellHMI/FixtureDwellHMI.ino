@@ -4,6 +4,7 @@
 #include <SPI.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ILI9341.h>
+#include "RecentCycles.h"
 
 constexpr int TFT_CS = 27, TFT_DC = 26, TFT_RST = 25;
 constexpr int PART_PIN = 32, RELEASE_PIN = 33;
@@ -14,8 +15,6 @@ Adafruit_ILI9341 tft(TFT_CS, TFT_DC, TFT_RST);
 
 constexpr uint16_t BG = 0x0842, PANEL = 0x18E3, MUTED = 0x9CF3;
 enum State : uint8_t { WAIT_CLEAR, IDLE, HOLDING };
-enum Outcome : uint8_t { EARLY, READY, TIMEOUT };
-struct Cycle { uint32_t sequence, elapsed; Outcome outcome; };
 
 struct DebouncedContact {
   int pin;
@@ -37,8 +36,7 @@ DebouncedContact part(PART_PIN), releaseRequest(RELEASE_PIN);
 State state = WAIT_CLEAR;
 uint32_t started = 0, good = 0, early = 0, timedOut = 0, sequence = 0;
 uint32_t lastElapsed = 0;
-Cycle history[HISTORY_SIZE];
-uint8_t historyCount = 0;
+RecentCycles history;
 bool historyDirty = true;
 
 const char *label(Outcome outcome) {
@@ -63,9 +61,7 @@ void finishCycle(uint32_t now, bool timeout, const char *source) {
   if (result == READY) increment(good);
   else if (result == EARLY) increment(early);
   else increment(timedOut);
-  for (int i = HISTORY_SIZE - 1; i > 0; --i) history[i] = history[i-1];
-  history[0] = {sequence, lastElapsed, result};
-  if (historyCount < HISTORY_SIZE) ++historyCount;
+  history.add({sequence, lastElapsed, result});
   historyDirty = true;
   state = WAIT_CLEAR;
   Serial.printf("%lu,%lu,%s,%s\n", (unsigned long)sequence,
@@ -89,28 +85,28 @@ void drawStatic() {
   tft.setTextSize(1);
   tft.setTextColor(MUTED);
   tft.setCursor(10, 27); tft.print("HOLD TIME | OPERATOR INDICATION ONLY");
-  tft.fillRoundRect(8, 42, 304, 110, 6, PANEL);
-  tft.fillRoundRect(8, 158, 304, 74, 6, PANEL);
+  tft.fillRoundRect(8, 42, 304, 118, 6, PANEL);
+  tft.fillRoundRect(8, 164, 304, 68, 6, PANEL);
   tft.setTextColor(MUTED);
-  tft.setCursor(14, 163); tft.print("RECENT RELEASES (LATEST FIRST)");
+  tft.setCursor(14, 168); tft.print("RECENT RELEASES (LATEST FIRST)");
   tft.drawRect(14, 112, 292, 12, MUTED);
 }
 
 void drawHistory() {
   char line[48], timeText[16];
   for (uint8_t i = 0; i < HISTORY_SIZE; ++i) {
-    if (i < historyCount) {
-      const Cycle &c = history[i];
+    if (i < history.count()) {
+      const Cycle &c = history.at(i);
       formatTime(timeText, sizeof(timeText), c.elapsed);
       snprintf(line, sizeof(line), "#%lu   %-11s %s",
                (unsigned long)c.sequence, timeText, label(c.outcome));
-      drawField(12, 174 + 17*i, 296, 16, 1, outcomeColor(c.outcome), line);
-    } else drawField(12, 174 + 17*i, 296, 16, 1, MUTED, "--");
+      drawField(12, 180 + 16*i, 296, 15, 1, outcomeColor(c.outcome), line);
+    } else drawField(12, 180 + 16*i, 296, 15, 1, MUTED, "--");
   }
 }
 
 void render(uint32_t now) {
-  static char oldStatus[32] = "", oldTime[32] = "", oldSummary[64] = "";
+  static char oldStatus[32] = "", oldTime[32] = "", oldSummary[64] = "", oldWindow[64] = "";
   static int lastBar = -1;
   static uint16_t oldStatusColor = 0, oldBarColor = 0;
   const uint32_t elapsed = state == HOLDING ? now - started : lastElapsed;
@@ -126,7 +122,7 @@ void render(uint32_t now) {
   if (state == HOLDING && !ready) {
     formatTime(timeText, sizeof(timeText), DWELL_MS - elapsed);
     snprintf(timeLine, sizeof(timeLine), "REMAINING %s", timeText);
-  } else if (state == HOLDING || historyCount) {
+  } else if (state == HOLDING || history.count()) {
     formatTime(timeText, sizeof(timeText), elapsed);
     snprintf(timeLine, sizeof(timeLine), "%s %s", state == HOLDING ? "HELD" : "LAST", timeText);
   } else snprintf(timeLine, sizeof(timeLine), "TARGET %lus", (unsigned long)(DWELL_MS / 1000));
@@ -145,13 +141,28 @@ void render(uint32_t now) {
     if (bar > 0) tft.fillRect(15, 113, bar, 10, barColor);
     lastBar = bar; oldBarColor = barColor;
   }
-  snprintf(summary,sizeof(summary),"READY %lu | EARLY %lu | TIMEOUT %lu",
+  snprintf(summary,sizeof(summary),"R:%lu E:%lu TO:%lu",
            (unsigned long)good,(unsigned long)early,(unsigned long)timedOut);
   if (strcmp(oldSummary,summary)) {
-    drawField(12, 130, 296, 17, 1, MUTED, summary);
+    drawField(12, 130, 296, 13, 1, MUTED, summary);
     snprintf(oldSummary,sizeof(oldSummary),"%s",summary);
   }
-  if (historyDirty) { drawHistory(); historyDirty = false; }
+  if (historyDirty) {
+    const WindowStats window = history.stats();
+    char mean[16], line[64];
+    if (window.measured) formatTime(mean, sizeof(mean), window.meanMs);
+    else snprintf(mean, sizeof(mean), "--");
+    if (window.count) {
+      snprintf(line, sizeof(line), "N=%u READY %u%% | AVG R/E %s",
+               (unsigned)window.count, (unsigned)window.readyPercent(), mean);
+    } else snprintf(line, sizeof(line), "LAST 10: NO DECISIONS");
+    if (strcmp(oldWindow, line)) {
+      drawField(12, 144, 296, 13, 1, ILI9341_CYAN, line);
+      snprintf(oldWindow, sizeof(oldWindow), "%s", line);
+    }
+    drawHistory();
+    historyDirty = false;
+  }
 }
 void setup() {
   Serial.begin(115200);

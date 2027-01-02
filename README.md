@@ -2,7 +2,7 @@
 
 **Author:** Sivasahoo | **Board:** ESP32-DevKitC V4 (classic ESP32-WROOM-32E)
 
-A tabletop operator display for monitoring minimum fixture hold time. A part-presence contact starts a countdown; a second contact represents a release request. The TFT indicates when the required dwell is reached, records early requests/removals, and shows the last three completed decisions. It measures time inside a fixture, not production throughput. No actuator, industrial interlock or live machinery is connected.
+A tabletop operator display for monitoring minimum fixture hold time. A part-presence contact starts a countdown; a second contact represents a release request. The TFT indicates when the required dwell is reached, records early requests/removals, shows the last three completed decisions, and summarizes the latest ten decisions on screen. It measures time inside a fixture, not production throughput. No actuator, industrial interlock or live machinery is connected.
 
 ## Components Required
 
@@ -39,8 +39,18 @@ Install **esp32 by Espressif Systems** in Arduino IDE Boards Manager, and **Adaf
 - Start with both switches inactive. Turn the part switch ON to begin the 10-second dwell countdown.
 - Once the timer reaches zero, the screen indicates READY TO RELEASE. Press the release button or turn the part switch OFF to record the elapsed time at that decision, not time after the request.
 - A request or removal before the dwell expires is logged EARLY. A one-hour hold is logged TIMEOUT; this is only a display limit. Clear both inputs before the next cycle.
-- The on-screen count and last three records are RAM-only; restarting clears them. Serial reports cycle number, elapsed ms, result and event source.
+- The on-screen counters (`R` = READY, `E` = EARLY, `TO` = TIMEOUT) and rolling ten-record window are RAM-only; restarting clears them. Serial reports cycle number, elapsed ms, result and event source, unchanged from the original firmware.
 
 Change `DWELL_MS` to adjust the required hold, keeping it below `MAX_HOLD_MS`. Both inputs are debounced with a 35 ms stable-state requirement. The display is landscape and refreshes changed fields rather than clearing the entire screen. This prototype is an advisory indicator, not a safety system or release controller. No physical commissioning has been performed.
+
+## Rolling dwell analytics
+
+The new TFT row uses the latest **up to ten completed decisions** (including timeout decisions), not the current in-progress hold. `N` is the actual sample count, `READY` is the percentage of those decisions classified READY (rounded to the nearest whole percent), and `AVG R/E` is the mean measured dwell of READY and EARLY decisions only, displayed to tenths of a second. Timeouts are limited observations and are excluded from the mean, not from the READY percentage. An all-timeout window shows `AVG R/E --`; before the first decision it shows `LAST 10: NO DECISIONS`. Once ten decisions are recorded, each new decision evicts the oldest. The three newest records remain visible below. No additional hardware or wiring changes are required. These indicators are not a certified quality or productivity measurement.
+
+Example: a 7 s early release, 12 s ready release and a timeout produce `N=3 READY 33% | AVG R/E 9.5s`. A later valid 10 s removal changes the row to `N=4 READY 50% | AVG R/E 9.6s` (display truncates to tenths). The lifetime counters remain separate from the rolling window.
+
+## Validation
+
+Desktop C++11 checks on 2 Jan 2027 ran the actual sketch with mocked GPIO, time, serial and TFT calls: empty state, early release, ready release, timeout, part removal, rolling eviction, all-timeout window, large-value arithmetic, and 320×240 text bounds passed. The complete sketch also compiled with Arduino CLI 1.6.1 for `esp32:esp32:esp32` (Espressif core 2.0.17, Adafruit ILI9341 1.7.1, GFX 2.0.1, BusIO 1.17.4): 285,141 bytes flash (21%) and 22,344 bytes global RAM (6%). Display appearance, physical switch response and timing under load still require a real ESP32/TFT bench check.
 
 References: [Espressif DevKitC V4 guide](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32/esp32-devkitc/user_guide.html) · [Adafruit ILI9341 SPI wiring](https://learn.adafruit.com/adafruit-2-8-and-3-2-color-tft-touchscreen-breakout-v2/spi-wiring-and-test).
